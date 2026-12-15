@@ -67,6 +67,10 @@ select{cursor:pointer}
 .tab:not(:last-child){border-right:0.5px solid var(--border)}
 .field-row{background:var(--bg1);border:0.5px solid var(--border);border-radius:7px;padding:12px 14px;margin-bottom:10px;transition:opacity .12s,box-shadow .12s}
 .field-row.dragging{opacity:.35}
+.field-row.code-off .mods-group,.field-row.code-off .sub{opacity:.5}
+.off-note{font-size:11px;color:var(--r-tx);background:var(--r-bg);border:0.5px solid var(--r-bd);border-radius:6px;padding:5px 8px;margin-bottom:6px}
+.entry-inner.entry-off>*:not(.off-note){opacity:.5}
+.cond-block.rule-off .entry-box,.cond-block.rule-off .rule-row{opacity:.5}
 .field-row.drag-over{box-shadow:0 0 0 2px var(--a-bd) inset}
 .field-header{display:flex;align-items:center;gap:8px;margin-bottom:9px}
 .drag-handle{cursor:grab;color:var(--text3);font-size:15px;line-height:1;padding:2px 3px;flex-shrink:0;user-select:none}
@@ -291,6 +295,10 @@ select{cursor:pointer}
           <div class="style-row">
             <span class="style-label">Text color</span>
             <div class="style-input"><input type="color" id="style-input-color" value="#000000"><input type="text" id="style-input-color-text" placeholder="#000000"></div>
+          </div>
+          <div class="style-row">
+            <span class="style-label">Placeholder color</span>
+            <div class="style-input"><input type="color" id="style-input-placeholder" value="#999999"><input type="text" id="style-input-placeholder-text" placeholder="#999999"></div>
           </div>
           <div class="style-row">
             <span class="style-label">Border color</span>

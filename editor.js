@@ -45,6 +45,9 @@ const fields = Array.from({length: MAX}, (_, i) => ({
   textCond: { alphanumOnly:false, onlyNumbers:false, onlyLetters:false, excludeChars:'', includeChars:'', maxLength:'', forceUppercase:false },
   // which panel is open: null | 'hidden' | 'readonly' | 'required'
   openPanel: null,
+  // "No code" toggle: while true, no code is generated for this field and any conditional that
+  // uses it is skipped. On by default; turned off automatically by the first edit to the field.
+  codeOff: true,
   step: 0 // which multi-step "page" (steps[].id) this custom field belongs to
 }));
 let rules = [], ruleId = 0, pendingConfig = null;
@@ -60,7 +63,7 @@ let dragSrcIdx = null;
 
 // Style editor state — empty string means "don't emit this property"
 const styleState = {
-  inputBg:'', inputColor:'', inputBorder:'', inputRadius:'', inputFontSize:'', inputPadding:'',
+  inputBg:'', inputColor:'', inputPlaceholderColor:'', inputBorder:'', inputRadius:'', inputFontSize:'', inputPadding:'',
   labelColor:'', labelFontSize:'', labelWeight:'',
   btnBg:'', btnColor:'', btnRadius:'', btnFontSize:'',
   roBg:'', roColor:'', roBorder:'', roCursor:''
@@ -80,6 +83,36 @@ function getMasterOptions(fi){
   if(f.inputType==='checkbox')return checkboxValues(f);
   if((f.inputType!=='dropdown'&&f.inputType!=='dropdownsearch')||!f.dropdownOpts.trim())return[];
   return f.dropdownOpts.trim().split('\n').filter(Boolean);
+}
+// ── "No code" toggle helpers ──
+function fieldOff(i){ const f=fields[parseInt(i,10)]; return !!(f&&f.codeOff); }
+function ruleMasterOff(r){ return r.type!=='groupvisibility'&&r.masterField!==''&&fieldOff(r.masterField); }
+function entryOff(e){ return e.targetField!==''&&e.targetField!==undefined&&e.targetField!==null&&fieldOff(e.targetField); }
+// The rules the generator should act on: a rule whose master field is off is dropped entirely,
+// and any entry that targets an off field is dropped from its rule. Nothing is deleted from `rules`.
+function effectiveRules(){
+  return rules.filter(r=>!ruleMasterOff(r)).map(r=>({...r,entries:r.entries.filter(e=>!entryOff(e))}));
+}
+// Updates one field's toggle in place — typing handlers avoid a full render() so the input keeps focus.
+function syncCodeToggle(i){
+  const row=document.querySelector('.field-row[data-field-idx="'+i+'"]');
+  if(!row)return;
+  const off=fields[i].codeOff;
+  row.classList.toggle('code-off',off);
+  const chip=row.querySelector('[data-action="toggleCodeOff"]');
+  if(chip) chip.classList.toggle('r',off);
+}
+// Any edit to a field's configuration switches its code back on.
+function markEdited(i){
+  const f=fields[parseInt(i,10)];
+  if(!f||!f.codeOff)return;
+  f.codeOff=false;
+  syncCodeToggle(f.idx);
+  renderRules();
+}
+function toggleCodeOff(i){
+  fields[i].codeOff=!fields[i].codeOff;
+  render();renderRules();
 }
 function isConditionallyHidden(i){
   return rules.some(r=>r.type==='visibility'&&r.entries.some(e=>String(e.targetField)===String(i)));
@@ -171,6 +204,7 @@ function togglePanel(i, panel){
   render();
 }
 function toggleBehaviourPage(i, behaviour, page){
+  markEdited(i);
   fields[i][behaviour][page] = !fields[i][behaviour][page];
   // If hidden=all pages and not a conditional field, can't be required
   if(behaviour==='hidden' && behaviourAlways(fields[i].hidden) && !isConditionallyHidden(i)){
@@ -212,16 +246,17 @@ function moveField(fromIdx, toIdx){
   render();renderRules();renderSteps();
 }
 
-function setInputType(i,type){ fields[i].inputType=type; render(); renderRules(); }
+function setInputType(i,type){ markEdited(i); fields[i].inputType=type; render(); renderRules(); }
 function updLabel(i,val){ fields[i].label=val; renderRules(); renderSteps(); }
-function updOpts(i,val){ fields[i].dropdownOpts=val; }
-function updErrMsg(i,val){ fields[i].errorMsg=val; }
-function updPlaceholder(i,val){ fields[i].placeholder=val; }
-function updDropdownSearchErrMsg(i,val){ fields[i].dropdownSearchErrorMsg=val; }
-function updCheckedVal(i,val){ fields[i].checkboxCheckedValue=val; renderRules(); }
-function updUncheckedVal(i,val){ fields[i].checkboxUncheckedValue=val; renderRules(); }
-function updUrlParam(i,val){ fields[i].urlParam=val; }
+function updOpts(i,val){ markEdited(i); fields[i].dropdownOpts=val; }
+function updErrMsg(i,val){ markEdited(i); fields[i].errorMsg=val; }
+function updPlaceholder(i,val){ markEdited(i); fields[i].placeholder=val; }
+function updDropdownSearchErrMsg(i,val){ markEdited(i); fields[i].dropdownSearchErrorMsg=val; }
+function updCheckedVal(i,val){ markEdited(i); fields[i].checkboxCheckedValue=val; renderRules(); }
+function updUncheckedVal(i,val){ markEdited(i); fields[i].checkboxUncheckedValue=val; renderRules(); }
+function updUrlParam(i,val){ markEdited(i); fields[i].urlParam=val; }
 function updTextCond(i,key,val){
+  markEdited(i);
   if(!fields[i].textCond)fields[i].textCond={};
   fields[i].textCond[key]=val;
   // Preset checkboxes auto-fill includeChars and clear sibling presets
@@ -257,10 +292,12 @@ function render(){
 
     const typeChips=[
       {type:'text',      label:'Text'},
+      {type:'multitext', label:'Text (multi)'},
       {type:'date',      label:'Date (standard)', cls:'a'},
       {type:'monthyear', label:'Date (MM/YYYY)',  cls:'a'},
       {type:'dropdown',  label:'Dropdown',        cls:'p'},
       {type:'dropdownsearch', label:'Dropdown (search)', cls:'p'},
+      {type:'dropdownmulti', label:'Dropdown (multi)', cls:'p'},
       {type:'checkbox', label:'Checkbox', cls:'p'},
     ].map(t=>{
       const on=f.inputType===t.type;
@@ -298,11 +335,15 @@ function render(){
       ? `<span class="chip disabled" title="Cannot be required when always hidden">Required</span>`
       : behaviourChipHtml('required', 'Required', 'm', false);
 
-    const phRow = (f.inputType==='text'||f.inputType==='dropdownsearch')
-      ?`<div class="sub" style="margin-top:8px"><span class="sub-label-light">Placeholder text <span style="color:var(--text3)">(optional)</span></span><input type="text" data-action="updPlaceholder" data-idx="${i}" placeholder="${f.inputType==='dropdownsearch'?'e.g. Start typing a country…':'e.g. Enter your city'}" value="${esc(f.placeholder||'')}"/></div>`
+    const phRow = (f.inputType==='text'||f.inputType==='multitext'||f.inputType==='dropdownsearch'||f.inputType==='dropdownmulti')
+      ?`<div class="sub" style="margin-top:8px"><span class="sub-label-light">Placeholder text <span style="color:var(--text3)">(optional)</span></span><input type="text" data-action="updPlaceholder" data-idx="${i}" placeholder="${f.inputType==='dropdownsearch'?'e.g. Start typing a country…':f.inputType==='dropdownmulti'?'e.g. — select —':f.inputType==='multitext'?'e.g. Add an entry':'e.g. Enter your city'}" value="${esc(f.placeholder||'')}"/></div>`
       :'';
 
-    const urlHint = (f.inputType==='dropdown'||f.inputType==='dropdownsearch')
+    const urlHint = f.inputType==='multitext'
+      ? 'comma-separated values each become their own entry; only fills the field if it\'s currently empty'
+      : f.inputType==='dropdownmulti'
+      ? 'comma-separated; each value must match one of the options below (case-insensitive), non-matching values are ignored'
+      : (f.inputType==='dropdown'||f.inputType==='dropdownsearch')
       ? 'must exactly match one of the options below (case-insensitive), otherwise it\'s ignored'
       : f.inputType==='checkbox'
         ? 'must match the checked/unchecked value below (case-insensitive), otherwise it\'s ignored'
@@ -310,6 +351,7 @@ function render(){
     const urlRow = `<div class="sub" style="margin-top:8px"><span class="sub-label-light">Prefill from URL parameter <span style="color:var(--text3)">(optional — e.g. <code>ref</code> reads <code>?ref=value</code>; ${urlHint})</span></span><input type="text" data-action="updUrlParam" data-idx="${i}" placeholder="e.g. ref" value="${esc(f.urlParam||'')}"/></div>`;
 
     let subs=phRow+urlRow;
+    if(f.inputType==='multitext') subs+=`<div class="sub" style="margin-top:8px"><div class="info-pill" style="margin-top:0">Each entry gets its own text box; a new blank one appears as the last is filled. Saved as one value, separated by a comma and a space.</div></div>`;
     // Text conditions — shown for all text fields
     if(f.inputType==='text'){
       const tc=f.textCond||{};
@@ -343,7 +385,7 @@ function render(){
         </div>
       </div>`;
     }
-    if(f.inputType==='dropdown'||f.inputType==='dropdownsearch') subs+=`<div class="sub" style="margin-top:8px"><span class="sub-label">Dropdown options (one per line)</span><textarea rows="4" data-action="updOpts" data-idx="${i}" placeholder="Option A&#10;Option B&#10;Option C">${esc(f.dropdownOpts)}</textarea></div>`;
+    if(f.inputType==='dropdown'||f.inputType==='dropdownsearch'||f.inputType==='dropdownmulti') subs+=`<div class="sub" style="margin-top:8px"><span class="sub-label">Dropdown options (one per line)</span><textarea rows="4" data-action="updOpts" data-idx="${i}" placeholder="Option A&#10;Option B&#10;Option C">${esc(f.dropdownOpts)}</textarea></div>`;
     if(f.inputType==='dropdownsearch'){
       subs+=`<div class="sub" style="margin-top:8px"><span class="sub-label-light">Invalid entry message <span style="color:var(--text3)">(shown when typed text doesn't match an option; default: "${DEFAULT_INVALID_SEARCH_TEXT}")</span></span><input type="text" data-action="updDropdownSearchErrMsg" data-idx="${i}" placeholder="${esc(DEFAULT_INVALID_SEARCH_TEXT)}" value="${esc(f.dropdownSearchErrorMsg||'')}"/></div>`;
     }
@@ -360,11 +402,12 @@ function render(){
     }
     const reqActive=behaviourActive(f.required);
     if(reqActive&&!(behaviourAlways(f.hidden)&&!condHidden)){
-      const ph=f.inputType==='checkbox'?DEFAULT_CHECKBOX_ERROR:(f.inputType==='dropdown'||f.inputType==='dropdownsearch')?DEFAULT_SELECT_ERROR:DEFAULT_ERROR_TEXT;
+      const ph=f.inputType==='checkbox'?DEFAULT_CHECKBOX_ERROR:(f.inputType==='dropdown'||f.inputType==='dropdownsearch'||f.inputType==='dropdownmulti')?DEFAULT_SELECT_ERROR:DEFAULT_ERROR_TEXT;
       const reqLabel=f.inputType==='checkbox'?'Error message when left unchecked':'Error message when left empty';
       subs+=`<div class="sub" style="margin-top:8px"><span class="sub-label-light">${reqLabel} <span style="color:var(--text3)">(default: "${ph}")</span></span><input type="text" data-action="updErrMsg" data-idx="${i}" placeholder="${esc(ph)}" value="${esc(f.errorMsg)}"/>${condHidden?`<div class="info-pill">Required when shown, lifted when hidden</div>`:''}</div>`;
     }
-    html+=`<div class="field-row" data-field-idx="${i}"><div class="field-header"><span class="drag-handle" draggable="true" data-action="dragHandle" data-idx="${i}" title="Drag to reorder">⠿</span><span class="field-idx">Field ${i}</span><input type="text" data-action="updLabel" data-idx="${i}" placeholder="Label (optional)" value="${esc(f.label)}" style="flex:1"/></div><div class="mods-group"><div class="mods-row"><span class="mods-label">Input type</span>${typeChips}</div><div class="divider-line"></div><div class="mods-row"><span class="mods-label">Behaviour</span>${hidChip} ${roChip} ${reqChip}</div></div>${subs}</div>`;
+    const codeChip=`<span class="chip ${f.codeOff?'r':''}" data-action="toggleCodeOff" data-idx="${i}" title="While on, no code is generated for this field and conditionals that use it are skipped. Your settings are kept. Editing the field switches it off.">No code</span>`;
+    html+=`<div class="field-row ${f.codeOff?'code-off':''}" data-field-idx="${i}"><div class="field-header"><span class="drag-handle" draggable="true" data-action="dragHandle" data-idx="${i}" title="Drag to reorder">⠿</span><span class="field-idx">Field ${i}</span><input type="text" data-action="updLabel" data-idx="${i}" placeholder="Label (optional)" value="${esc(f.label)}" style="flex:1"/>${codeChip}</div><div class="mods-group"><div class="mods-row"><span class="mods-label">Input type</span>${typeChips}</div><div class="divider-line"></div><div class="mods-row"><span class="mods-label">Behaviour</span>${hidChip} ${roChip} ${reqChip}</div></div>${subs}</div>`;
   }
   list.innerHTML=html||'<div style="color:var(--text3);font-size:13px;padding:6px 0">Add fields using the stepper above.</div>';
 }
@@ -400,8 +443,13 @@ function toggleCollapse(id){
 function removeRule(id){rules=rules.filter(r=>r.id!==id);renderRules();render();}
 function addEntry(rId){const r=rules.find(r=>r.id===rId);if(!r)return;if(r.type==='groupvisibility'){r.entries.push({targetField:'',groups:'',mode:'hide',override:false});}else if(r.type==='visibility'){r.entries.push({targetField:'',triggerValues:[]});}else{r.entries.push({value:'',targetField:'',options:''});}renderRules();}
 function removeEntry(rId,eIdx){const r=rules.find(r=>r.id===rId);if(r){r.entries.splice(eIdx,1);renderRules();render();}}
-function setMasterField(rId,val){const r=rules.find(r=>r.id===rId);if(r){r.masterField=val;r.entries=[];renderRules();render();}}
-function setEntryProp(rId,eIdx,key,val){const r=rules.find(r=>r.id===rId);if(r)r.entries[eIdx][key]=val;}
+function setMasterField(rId,val){const r=rules.find(r=>r.id===rId);if(r){if(val!=='')markEdited(val);r.masterField=val;r.entries=[];renderRules();render();}}
+function setEntryProp(rId,eIdx,key,val){
+  const r=rules.find(r=>r.id===rId);if(!r)return;
+  r.entries[eIdx][key]=val;
+  // Picking a field as a rule's target counts as an edit to that field, so its code switches on
+  if(key==='targetField'&&val!==''&&fieldOff(val)){ fields[parseInt(val,10)].codeOff=false; render(); renderRules(); }
+}
 function updEntryOptions(rId,eIdx,val){const r=rules.find(r=>r.id===rId);if(r)r.entries[eIdx].options=val;}
 function toggleShowField(rId,eIdx,fi){const r=rules.find(r=>r.id===rId);if(!r)return;const sf=r.entries[eIdx].showFields,pos=sf.indexOf(fi);if(pos===-1)sf.push(fi);else sf.splice(pos,1);renderRules();render();}
 function toggleTriggerValue(rId,eIdx,val){const r=rules.find(r=>r.id===rId);if(!r)return;const tv=r.entries[eIdx].triggerValues||(r.entries[eIdx].triggerValues=[]);const pos=tv.indexOf(val);if(pos===-1)tv.push(val);else tv.splice(pos,1);renderRules();render();}
@@ -436,13 +484,16 @@ function renderRules(){
     const typeCls=r.type==='visibility'?'o':r.type==='groupvisibility'?'r':'p';
     const masterIdx=r.masterField!==''?parseInt(r.masterField):null;
     const masterHasOpts=masterIdx!==null&&getMasterOptions(masterIdx).length>0;
+    const masterOff=ruleMasterOff(r);
+    const offNote=e=>(!masterOff&&entryOff(e))?`<div class="off-note">⏸ Skipped — Field ${e.targetField} is set to "No code" in the Fields tab.</div>`:'';
+    const offCls=e=>(!masterOff&&entryOff(e))?' entry-off':'';
     let entriesHtml=r.entries.map((e,eIdx)=>{
       const valInput=r.masterField!==''?valueSelector(r.id,eIdx,e.value,r.masterField):`<input type="text" placeholder="Pick a master field first" disabled style="flex:1;opacity:.5"/>`;
       if(r.type==='groupvisibility'){
         const allFieldOpts=Array.from({length:count},(_,j)=>{const lbl=fields[j].label||`Field ${j}`;return`<option value="${j}" ${String(e.targetField)===String(j)?'selected':''}>Field ${j}: ${lbl}</option>`;}).join('');
         const modeHide=!e.mode||e.mode==='hide';
         const overrideChecked=e.override?'checked':'';
-        return`<div class="entry-inner">
+        return`<div class="entry-inner${offCls(e)}">${offNote(e)}
           <div class="rule-row">
             <select data-action="groupvisTarget" data-rid="${r.id}" data-eidx="${eIdx}" style="flex:1"><option value="">— pick field —</option>${allFieldOpts}</select>
             <select data-action="groupvisMode" data-rid="${r.id}" data-eidx="${eIdx}" style="flex:0 0 auto;width:90px">
@@ -472,7 +523,7 @@ function renderRules(){
         const valChips=masterOpts.length
           ?masterOpts.map(v=>{const on=tv.includes(v);return`<button class="btn xs ${on?'add':''}" style="opacity:${on?1:.5}" data-action="toggleTriggerValue" data-rid="${r.id}" data-eidx="${eIdx}" data-val="${esc(v)}">${esc(v)}</button>`;}).join('')
           :`<span style="font-size:12px;color:var(--text3)">Add dropdown options to the master field first</span>`;
-        return`<div class="entry-inner">
+        return`<div class="entry-inner${offCls(e)}">${offNote(e)}
           <div class="rule-row" style="margin-bottom:6px">
             <span style="font-size:12px;color:var(--text2);white-space:nowrap">Show field</span>
             <select data-action="visTargetField" data-rid="${r.id}" data-eidx="${eIdx}" style="flex:1"><option value="">— pick field to show —</option>${targetFieldOpts}</select>
@@ -484,7 +535,7 @@ function renderRules(){
       } else {
         const targetOpts=`<option value="">— pick target dropdown —</option>`+fieldOptions(parseInt(r.masterField)||0,true,true);
         const selTarget=e.targetField?targetOpts.replace(`value="${e.targetField}"`,`value="${e.targetField}" selected`):targetOpts;
-        return`<div class="entry-inner"><div class="rule-row"><span style="font-size:12px;color:var(--text2);white-space:nowrap">When value =</span>${valInput}<button class="btn xs danger" data-action="removeEntry" data-rid="${r.id}" data-eidx="${eIdx}">✕</button></div><div class="rule-row"><span style="font-size:12px;color:var(--text2);white-space:nowrap">Filter options in</span><select data-action="entryTarget" data-rid="${r.id}" data-eidx="${eIdx}">${selTarget}</select></div><div style="margin-top:6px"><span style="font-size:12px;color:var(--text2);display:block;margin-bottom:4px">Show only these options (one per line):</span><textarea rows="3" data-action="entryOpts" data-rid="${r.id}" data-eidx="${eIdx}" placeholder="Toronto&#10;Ottawa&#10;Hamilton">${esc(e.options||'')}</textarea></div></div>`;
+        return`<div class="entry-inner${offCls(e)}">${offNote(e)}<div class="rule-row"><span style="font-size:12px;color:var(--text2);white-space:nowrap">When value =</span>${valInput}<button class="btn xs danger" data-action="removeEntry" data-rid="${r.id}" data-eidx="${eIdx}">✕</button></div><div class="rule-row"><span style="font-size:12px;color:var(--text2);white-space:nowrap">Filter options in</span><select data-action="entryTarget" data-rid="${r.id}" data-eidx="${eIdx}">${selTarget}</select></div><div style="margin-top:6px"><span style="font-size:12px;color:var(--text2);display:block;margin-bottom:4px">Show only these options (one per line):</span><textarea rows="3" data-action="entryOpts" data-rid="${r.id}" data-eidx="${eIdx}" placeholder="Toronto&#10;Ottawa&#10;Hamilton">${esc(e.options||'')}</textarea></div></div>`;
       }
     }).join('');
     const selMaster=masterOpts.replace(`value="${r.masterField}"`,`value="${r.masterField}" selected`);
@@ -500,15 +551,20 @@ function renderRules(){
       ?`${r.entries.length} rule${r.entries.length===1?'':'s'}`
       :`master: ${masterName} · ${r.entries.length} rule${r.entries.length===1?'':'s'}`;
     const isCollapsed=!!r.collapsed;
-    return`<div class="cond-block ${isCollapsed?'collapsed':''}">
+    const skippedCount=masterOff?0:r.entries.filter(entryOff).length;
+    const offBadge=masterOff
+      ?`<span class="chip r" style="cursor:default;pointer-events:none">⏸ Disabled</span>`
+      :skippedCount?`<span class="chip r" style="cursor:default;pointer-events:none">⏸ ${skippedCount} skipped</span>`:'';
+    const masterOffNote=masterOff?`<div class="off-note" style="margin-bottom:8px">⏸ This rule is disabled — its master field (Field ${r.masterField}) is set to "No code" in the Fields tab. No code is generated for it; the rule itself is kept.</div>`:'';
+    return`<div class="cond-block ${isCollapsed?'collapsed':''} ${masterOff?'rule-off':''}">
       <div class="cond-block-header" data-action="toggleCollapse" data-rid="${r.id}">
-        <span class="chip ${typeCls}" style="cursor:default;pointer-events:none">${typeLabel}</span>
+        <span class="chip ${typeCls}" style="cursor:default;pointer-events:none">${typeLabel}</span>${offBadge}
         ${isCollapsed?`<span class="cond-summary">${summaryText}</span>`:''}
         <span style="flex:1"></span>
         <button class="btn xs danger" data-action="removeRule" data-rid="${r.id}">✕</button>
         <span class="collapse-icon">▾</span>
       </div>
-      <div class="cond-block-body">${masterRow}${
+      <div class="cond-block-body">${masterOffNote}${masterRow}${
         r.type!=='groupvisibility' ? (()=>{
           const pages=r.pages||{signup:true,checkout:true,account:true};
           const pageList=[{k:'signup',l:'Sign up'},{k:'checkout',l:'After checkout'},{k:'account',l:'Account'}];
@@ -612,6 +668,7 @@ document.addEventListener('click', function(e){
   switch(action){
     case 'setInputType':    setInputType(idx, el.dataset.type); break;
     case 'togglePanel':     togglePanel(idx, el.dataset.panel); break;
+    case 'toggleCodeOff':   toggleCodeOff(idx); break;
     case 'removeRule':      removeRule(rid); break;
     case 'addEntry':        addEntry(rid); break;
     case 'removeEntry':     removeEntry(rid, eidx); break;
@@ -635,7 +692,7 @@ document.addEventListener('change', function(e){
     case 'toggleBehaviourPage': toggleBehaviourPage(idx, el.dataset.behaviour, el.dataset.page); break;
     case 'masterField':         setMasterField(rid, el.value); break;
     case 'visTargetField':      setEntryProp(rid, eidx, 'targetField', el.value); break;
-    case 'updTextCondStr':      { const i=parseInt(el.dataset.idx); if(fields[i]){if(!fields[i].textCond)fields[i].textCond={};fields[i].textCond[el.dataset.key]=el.value;} render(); } break;
+    case 'updTextCondStr':      { const i=parseInt(el.dataset.idx); if(fields[i]){markEdited(i);if(!fields[i].textCond)fields[i].textCond={};fields[i].textCond[el.dataset.key]=el.value;} render(); } break;
     case 'updTextCondStr':      updTextCond(parseInt(el.dataset.idx), el.dataset.key, el.value); break;
     case 'entryVal':            setEntryProp(rid, eidx, 'value', el.value); break;
     case 'entryTarget':         setEntryProp(rid, eidx, 'targetField', el.value); break;
@@ -666,7 +723,7 @@ document.addEventListener('input', function(e){
     case 'updCheckedVal':   updCheckedVal(idx, el.value); break;
     case 'updUncheckedVal': updUncheckedVal(idx, el.value); break;
     case 'updUrlParam':     updUrlParam(idx, el.value); break;
-    case 'updTextCondStr':   fields[idx] && fields[idx].textCond && (fields[idx].textCond[el.dataset.key]=el.value); break; // update state only, no re-render
+    case 'updTextCondStr':   if(fields[idx]){ markEdited(idx); if(fields[idx].textCond) fields[idx].textCond[el.dataset.key]=el.value; } break; // update state only, no re-render
     case 'entryOpts':        updEntryOptions(rid, eidx, el.value); break;
     case 'groupvisGroups':   { const r=rules.find(r=>r.id===rid); if(r&&r.entries[eidx]) r.entries[eidx].groups=el.value; } break;
   }
@@ -744,13 +801,14 @@ function closeExport(){document.getElementById('exportModal').style.display='non
 function doExport(){
   let name=(document.getElementById('exportFilename').value||'thinkific-field-config').trim();
   name=name.replace(/\.json$/i,'').replace(/[/\\:*?"<>|]/g,'-')||'thinkific-field-config';
-  const config={version:5,count,
+  const config={version:6,count,
     fields:Array.from({length:count},(_,i)=>({
       label:fields[i].label, inputType:fields[i].inputType, dropdownOpts:fields[i].dropdownOpts,
       hidden:{...fields[i].hidden}, readonly:{...fields[i].readonly}, required:{...fields[i].required},
       errorMsg:fields[i].errorMsg, placeholder:fields[i].placeholder, dropdownSearchErrorMsg:fields[i].dropdownSearchErrorMsg||'',
       checkboxCheckedValue:fields[i].checkboxCheckedValue||'', checkboxUncheckedValue:fields[i].checkboxUncheckedValue||'',
-      textCond:{...(fields[i].textCond||{})}, step:fields[i].step||0
+      urlParam:fields[i].urlParam||'',
+      textCond:{...(fields[i].textCond||{})}, step:fields[i].step||0, codeOff:!!fields[i].codeOff
     })),
     rules:rules.map(r=>({type:r.type,masterField:r.masterField,pages:{...(r.pages||{signup:true,checkout:true,account:true})},entries:r.entries.map(e=>r.type==='groupvisibility'?{targetField:e.targetField,groups:e.groups||'',mode:e.mode||'hide',override:!!e.override}:r.type==='visibility'?{targetField:e.targetField||'',triggerValues:[...(e.triggerValues||[])]}:{...e,showFields:[...(e.showFields||[])]})})),
     multiStep:{...multiStep},
@@ -763,6 +821,13 @@ function doExport(){
 }
 
 // ── Import ──
+// True when a field has any setting that would generate code (label alone doesn't).
+function fieldHasConfig(f){
+  const tc=f.textCond||{};
+  return f.inputType!=='text'||behaviourActive(f.hidden)||behaviourActive(f.readonly)||behaviourActive(f.required)
+    ||!!(f.placeholder&&f.placeholder.trim())||!!(f.urlParam&&f.urlParam.trim())
+    ||!!(tc.alphanumOnly||tc.onlyNumbers||tc.onlyLetters||tc.forceUppercase||(tc.excludeChars&&tc.excludeChars.trim())||(tc.includeChars&&tc.includeChars.trim())||(tc.maxLength&&String(tc.maxLength).trim()));
+}
 function openImport(){
   pendingConfig=null;
   ['fileName','importError'].forEach(id=>{const el=document.getElementById(id);el.style.display='none';el.textContent='';});
@@ -794,6 +859,7 @@ function readFile(file){
 function doImport(){
   if(!pendingConfig)return;
   const config=pendingConfig;
+  const legacyConfig=!config.fields.some(f=>f&&typeof f.codeOff==='boolean');
   count=Math.min(MAX,config.count||config.fields.length);
   steps=(Array.isArray(config.steps)&&config.steps.length)
     ?config.steps.map(s=>({id:s.id, title:s.title||'Step'}))
@@ -808,6 +874,7 @@ function doImport(){
     fields[i].errorMsg=f.errorMsg||''; fields[i].placeholder=f.placeholder||'';
     fields[i].dropdownSearchErrorMsg=f.dropdownSearchErrorMsg||'';
     fields[i].checkboxCheckedValue=f.checkboxCheckedValue||''; fields[i].checkboxUncheckedValue=f.checkboxUncheckedValue||'';
+    fields[i].urlParam=f.urlParam||'';
     fields[i].textCond=f.textCond?{alphanumOnly:!!f.textCond.alphanumOnly,onlyNumbers:!!(f.textCond.onlyNumbers||f.textCond.noNumbers),onlyLetters:!!(f.textCond.onlyLetters||f.textCond.noLetters),excludeChars:f.textCond.excludeChars||'',includeChars:f.textCond.includeChars||'',maxLength:f.textCond.maxLength||'',forceUppercase:!!f.textCond.forceUppercase}:{alphanumOnly:false,onlyNumbers:false,onlyLetters:false,excludeChars:'',includeChars:'',maxLength:'',forceUppercase:false};
     fields[i].inputType=f.inputType||'text';
     // migrateBehaviour handles both old string format and new object format
@@ -816,16 +883,27 @@ function doImport(){
     fields[i].required=migrateBehaviour(f.required);
     fields[i].openPanel=null;
     fields[i].step=steps.some(s=>s.id===f.step)?f.step:steps[0].id;
+    // Configs saved before the "No code" toggle existed: keep generating code for every field that
+    // has any settings; rule references are handled after the rules are loaded below.
+    fields[i].codeOff=typeof f.codeOff==='boolean'?f.codeOff:!fieldHasConfig(fields[i]);
   });
   for(let i=config.fields.length;i<MAX;i++){
     fields[i].label='';fields[i].inputType='text';fields[i].dropdownOpts='';
     fields[i].hidden=defaultBehaviour();fields[i].readonly=defaultBehaviour();fields[i].required=defaultBehaviour();
     fields[i].errorMsg='';fields[i].placeholder='';fields[i].dropdownSearchErrorMsg='';fields[i].checkboxCheckedValue='';fields[i].checkboxUncheckedValue='';fields[i].openPanel=null;
+    fields[i].urlParam='';fields[i].codeOff=true;
     fields[i].textCond={alphanumOnly:false,onlyNumbers:false,onlyLetters:false,excludeChars:'',includeChars:'',maxLength:'',forceUppercase:false};
     fields[i].step=steps[0].id;
   }
   rules=[];ruleId=0;
   (config.rules||[]).forEach(r=>{rules.push({id:ruleId++,type:r.type,masterField:r.masterField||'',collapsed:false,pages:r.pages||{signup:true,checkout:true,account:true},entries:(r.entries||[]).map(e=>r.type==='groupvisibility'?{targetField:e.targetField||'',groups:e.groups||'',mode:e.mode||'hide',override:!!e.override}:r.type==='visibility'?{targetField:e.targetField||'',triggerValues:[...(e.triggerValues||[])]}:{...e,showFields:[...(e.showFields||[])]})});});
+  if(legacyConfig){
+    // Older configs had no toggle, so every field a rule used was live — keep those rules working.
+    rules.forEach(r=>{
+      if(r.type!=='groupvisibility'&&r.masterField!==''&&fields[parseInt(r.masterField,10)]) fields[parseInt(r.masterField,10)].codeOff=false;
+      r.entries.forEach(e=>{ if(e.targetField!==''&&e.targetField!==undefined&&fields[parseInt(e.targetField,10)]) fields[parseInt(e.targetField,10)].codeOff=false; });
+    });
+  }
   document.getElementById('countDisplay').textContent=count;
   document.getElementById('idxRange').textContent=`(indices 0–${count-1})`;
   closeImport();
@@ -848,16 +926,18 @@ function topoSortTargets(targetMap){
 function gen(){
   const active=Array.from({length:count},(_,i)=>fields[i]);
   const msActive=multiStep.enabled&&(multiStep.signup||multiStep.checkout)&&steps.length>0;
+  // Fields set to "No code" generate nothing, and conditionals that use them are skipped.
+  const genRules=effectiveRules();
   const conditionalFields=new Set();
-  rules.filter(r=>r.type==='visibility').forEach(r=>{r.entries.forEach(e=>{ if(e.targetField!==undefined&&e.targetField!=='') conditionalFields.add(parseInt(e.targetField,10)); });});
-  const reqFields=active.filter(f=>behaviourActive(f.required)&&!(behaviourAlways(f.hidden)&&!conditionalFields.has(f.idx))).map(f=>f.idx);
+  genRules.filter(r=>r.type==='visibility').forEach(r=>{r.entries.forEach(e=>{ if(e.targetField!==undefined&&e.targetField!=='') conditionalFields.add(parseInt(e.targetField,10)); });});
+  const reqFields=active.filter(f=>!f.codeOff&&behaviourActive(f.required)&&!(behaviourAlways(f.hidden)&&!conditionalFields.has(f.idx))).map(f=>f.idx);
   const hasRequired=reqFields.length>0;
   const depTargetIndices=new Set();
-  rules.filter(r=>r.type==='dependent'&&r.masterField!=='').forEach(r=>{r.entries.forEach(e=>{if(e.targetField!==undefined&&e.targetField!=='')depTargetIndices.add(parseInt(e.targetField));});});
+  genRules.filter(r=>r.type==='dependent'&&r.masterField!=='').forEach(r=>{r.entries.forEach(e=>{if(e.targetField!==undefined&&e.targetField!=='')depTargetIndices.add(parseInt(e.targetField));});});
   const targetMap={};
   // Also track pages per dependent rule's target for page guard
   const depTargetPages={}; // ti -> {signup,checkout,account} (union of all rules targeting ti)
-  rules.filter(r=>r.type==='dependent'&&r.masterField!=='').forEach(r=>{
+  genRules.filter(r=>r.type==='dependent'&&r.masterField!=='').forEach(r=>{
     const mi=parseInt(r.masterField);
     const rp=r.pages||{signup:true,checkout:true,account:true};
     r.entries.forEach(e=>{
@@ -907,7 +987,7 @@ function gen(){
   inner.push(``);
   inner.push(`  var _isAccount = (window.location.pathname.indexOf('/account')!==-1&&window.location.pathname.indexOf('complete_signup')===-1);`);
   inner.push(``);
-  const urlActiveFields=active.filter(f=>(f.urlParam||'').trim());
+  const urlActiveFields=active.filter(f=>!f.codeOff&&(f.urlParam||'').trim());
   if(urlActiveFields.length){
     inner.push(`  // Prefill fields from URL query-string parameters (e.g. ?ref=partner123).`);
     inner.push(`  // Only fills empty fields — never overwrites an existing saved value on the Account page.`);
@@ -918,6 +998,7 @@ function gen(){
   inner.push(`    var el, wrap;`);
 
   active.forEach((f,i)=>{
+    if(f.codeOff)return;
     const condHidden=conditionalFields.has(i);
     const hidActive=behaviourActive(f.hidden);
     const roActive=behaviourActive(f.readonly);
@@ -1016,7 +1097,7 @@ function gen(){
       if(condHidden){ inner.push(`      if (wrap) wrap.style.display = 'none'; // conditional will override`); }
       else { inner.push(`      if (${behaviourExpr(f.hidden)}) { if (wrap) wrap.style.display = 'none'; }`); }
     }
-    if(roActive&&f.inputType!=='dropdown'&&f.inputType!=='monthyear'&&f.inputType!=='dropdownsearch'&&f.inputType!=='checkbox'){
+    if(roActive&&f.inputType!=='multitext'&&f.inputType!=='dropdown'&&f.inputType!=='monthyear'&&f.inputType!=='dropdownsearch'&&f.inputType!=='dropdownmulti'&&f.inputType!=='checkbox'){
       inner.push(`      if (${behaviourExpr(f.readonly)}) { el.setAttribute('readonly', true); el.style.background = '#f5f5f4'; el.style.cursor = 'not-allowed'; }`);
     }
     if(f.inputType==='date')      inner.push(`      el.setAttribute('type', 'date');`);
@@ -1185,6 +1266,226 @@ function gen(){
         inner.push(`      })();`);
       }
     }
+    if(f.inputType==='multitext'){
+      inner.push(`      (function () {`);
+      inner.push(`        var originalInput = el;`);
+      inner.push(`        var isReadonly = ${roActive?`!!(${behaviourExpr(f.readonly)})`:'false'};`);
+      inner.push(`        var rowPlaceholder = originalInput.getAttribute('placeholder') || '';`);
+      inner.push(`        var labelEl = wrap && wrap.querySelector('label');`);
+      inner.push(`        var labelText = labelEl ? labelEl.textContent.trim() : '';`);
+      inner.push(`        var TRASH = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';`);
+      inner.push(`        function parseList(raw) { return (raw || '').split(',').map(function (p) { return p.trim(); }).filter(Boolean); }`);
+      if(urlActive){
+        inner.push(`        if (!originalInput.value) { var _uv = _urlParams.get('${q(urlKey)}'); if (_uv !== null) originalInput.value = _uv; }`);
+      }
+      inner.push(`        // Full-width wrapper: .form__group is a wrapping flex row, so an unsized child would shrink to its content`);
+      inner.push(`        var container = document.createElement('div');`);
+      inner.push(`        container.style.cssText = 'width:100%;flex:1 1 100%';`);
+      inner.push(`        var rows = []; // [{ row, input, del }]`);
+      inner.push(`        var _internalChange = false;`);
+      inner.push(`        function sync() {`);
+      inner.push(`          var vals = rows.map(function (r) { return r.input.value.trim(); }).filter(Boolean);`);
+      inner.push(`          _internalChange = true;`);
+      inner.push(`          originalInput.value = vals.join(', ');`);
+      inner.push(`          originalInput.dispatchEvent(new Event('change'));`);
+      inner.push(`          _internalChange = false;`);
+      inner.push(`        }`);
+      inner.push(`        // The last row is always the blank "add another" box, so it has no delete button`);
+      inner.push(`        function refresh() {`);
+      inner.push(`          rows.forEach(function (r, n) {`);
+      inner.push(`            r.row.style.marginTop = n ? '8px' : '0';`);
+      inner.push(`            var showDel = !isReadonly && n !== rows.length - 1;`);
+      inner.push(`            r.del.style.display = showDel ? 'inline-flex' : 'none';`);
+      inner.push(`            r.input.style.paddingRight = showDel ? '44px' : ''; // keep typed text clear of the icon`);
+      inner.push(`            if (labelText) r.input.setAttribute('aria-label', labelText + ' ' + (n + 1));`);
+      inner.push(`          });`);
+      inner.push(`        }`);
+      inner.push(`        function addRow(value) {`);
+      inner.push(`          var row = document.createElement('div');`);
+      inner.push(`          // The delete icon sits inside the box's right edge, so each box is the same width as any other field`);
+      inner.push(`          row.style.cssText = 'position:relative';`);
+      inner.push(`          var input = document.createElement('input');`);
+      inner.push(`          input.type = 'text';`);
+      inner.push(`          input.className = originalInput.className;`);
+      inner.push(`          if (rowPlaceholder) input.setAttribute('placeholder', rowPlaceholder);`);
+      inner.push(`          input.value = value || '';`);
+      inner.push(`          var del = document.createElement('button');`);
+      inner.push(`          del.type = 'button';`);
+      inner.push(`          del.innerHTML = TRASH;`);
+      inner.push(`          del.setAttribute('aria-label', 'Remove entry');`);
+      inner.push(`          del.setAttribute('title', 'Remove entry');`);
+      inner.push(`          del.style.cssText = 'position:absolute;top:50%;right:8px;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;margin:0;border:0;border-radius:4px;background:transparent;color:inherit;opacity:.6;cursor:pointer';`);
+      inner.push(`          del.addEventListener('mouseenter', function () { del.style.opacity = '1'; del.style.background = 'rgba(0,0,0,.06)'; });`);
+      inner.push(`          del.addEventListener('mouseleave', function () { del.style.opacity = '.6'; del.style.background = 'transparent'; });`);
+      inner.push(`          var entry = { row: row, input: input, del: del };`);
+      inner.push(`          if (isReadonly) {`);
+      inner.push(`            input.setAttribute('readonly', true); input.style.background = '#f5f5f4'; input.style.cursor = 'not-allowed';`);
+      inner.push(`          } else {`);
+      inner.push(`            input.addEventListener('input', function () {`);
+      inner.push(`              // Typing in the last box makes a new blank one appear underneath`);
+      inner.push(`              if (rows[rows.length - 1] === entry && input.value.trim() !== '') { addRow(''); refresh(); }`);
+      inner.push(`              sync();`);
+      inner.push(`            });`);
+      inner.push(`            // The hidden input never blurs on its own; signal it so required validation can run`);
+      inner.push(`            input.addEventListener('blur', function () { originalInput.dispatchEvent(new Event('blur')); });`);
+      inner.push(`            del.addEventListener('click', function () {`);
+      inner.push(`              var pos = rows.indexOf(entry);`);
+      inner.push(`              if (pos === -1 || pos === rows.length - 1) return;`);
+      inner.push(`              rows.splice(pos, 1);`);
+      inner.push(`              container.removeChild(row);`);
+      inner.push(`              refresh(); sync();`);
+      inner.push(`              rows[Math.min(pos, rows.length - 1)].input.focus();`);
+      inner.push(`            });`);
+      inner.push(`          }`);
+      inner.push(`          row.appendChild(input); row.appendChild(del);`);
+      inner.push(`          container.appendChild(row);`);
+      inner.push(`          rows.push(entry);`);
+      inner.push(`          return entry;`);
+      inner.push(`        }`);
+      inner.push(`        function build(values) {`);
+      inner.push(`          rows = []; container.innerHTML = '';`);
+      inner.push(`          values.forEach(function (v) { addRow(v); });`);
+      inner.push(`          // Editable fields always end with a blank box; a read-only field only shows one if it has no entries`);
+      inner.push(`          if (!isReadonly || !values.length) addRow('');`);
+      inner.push(`          refresh();`);
+      inner.push(`        }`);
+      inner.push(`        // Rebuilds the boxes when something external (e.g. a visibility rule clearing the field) changes the hidden value`);
+      inner.push(`        originalInput.addEventListener('change', function () {`);
+      inner.push(`          if (_internalChange) return;`);
+      inner.push(`          build(parseList(originalInput.value));`);
+      inner.push(`        });`);
+      inner.push(`        var initial = parseList(originalInput.value);`);
+      inner.push(`        originalInput.type = 'hidden';`);
+      inner.push(`        originalInput.value = initial.join(', ');`);
+      inner.push(`        build(initial);`);
+      inner.push(`        // Sit where the input was, so the field's error message stays underneath`);
+      inner.push(`        originalInput.insertAdjacentElement('afterend', container);`);
+      inner.push(`        window['_tf${i}'] = originalInput;`);
+      inner.push(`      })();`);
+    }
+    if(f.inputType==='dropdownmulti'){
+      const opts=(f.dropdownOpts||'').trim().split('\n').filter(Boolean);
+      if(opts.length){
+        const ph=q((f.placeholder&&f.placeholder.trim())||'— select —');
+        inner.push(`      (function () {`);
+        inner.push(`        var originalInput = el;`);
+        inner.push(`        originalInput.type = 'hidden';`);
+        inner.push(`        var OPTIONS = [${opts.map(o=>`'${q(o)}'`).join(', ')}];`);
+        inner.push(`        var PLACEHOLDER = '${ph}';`);
+        inner.push(`        var selected = [];`);
+        inner.push(`        var isReadonly = ${roActive?`!!(${behaviourExpr(f.readonly)})`:'false'};`);
+        inner.push(`        // Full-width wrapper: .form__group is a wrapping flex row, so an unsized child would shrink to its content`);
+        inner.push(`        var container = document.createElement('div');`);
+        inner.push(`        container.style.cssText = 'position:relative;width:100%;flex:1 1 100%';`);
+        inner.push(`        // The closed control is a real <select> carrying the field's own classes, so it looks exactly`);
+        inner.push(`        // like the single-select dropdown on any theme. It is display-only: a transparent overlay takes`);
+        inner.push(`        // the clicks and opens the checkbox panel instead of the native option list.`);
+        inner.push(`        var display = document.createElement('select');`);
+        inner.push(`        display.className = originalInput.className;`);
+        inner.push(`        display.tabIndex = -1;`);
+        inner.push(`        display.setAttribute('aria-hidden', 'true');`);
+        inner.push(`        display.style.pointerEvents = 'none';`);
+        inner.push(`        var displayOpt = new Option(PLACEHOLDER, '');`);
+        inner.push(`        display.appendChild(displayOpt);`);
+        inner.push(`        var overlay = document.createElement('div');`);
+        inner.push(`        overlay.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;z-index:1;cursor:pointer';`);
+        inner.push(`        overlay.setAttribute('role', 'button');`);
+        inner.push(`        overlay.setAttribute('aria-haspopup', 'true');`);
+        inner.push(`        overlay.setAttribute('aria-expanded', 'false');`);
+        inner.push(`        var panel = document.createElement('div');`);
+        inner.push(`        panel.style.cssText = 'display:none;position:absolute;top:100%;left:0;right:0;z-index:1000;max-height:260px;overflow-y:auto;box-sizing:border-box;background:#fff;border:1px solid #d2d2d2;box-shadow:0 4px 12px rgba(0,0,0,.15);padding:4px 0';`);
+        inner.push(`        var boxes = [];`);
+        inner.push(`        OPTIONS.forEach(function (o) {`);
+        inner.push(`          var row = document.createElement('label');`);
+        inner.push(`          row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 14px;margin:0;cursor:pointer;font:inherit;color:inherit;line-height:1.3';`);
+        inner.push(`          row.addEventListener('mouseenter', function () { row.style.background = 'rgba(0,0,0,.06)'; });`);
+        inner.push(`          row.addEventListener('mouseleave', function () { row.style.background = ''; });`);
+        inner.push(`          var cb = document.createElement('input');`);
+        inner.push(`          cb.type = 'checkbox'; cb.value = o; cb.style.cssText = 'margin:0;flex-shrink:0;width:auto';`);
+        inner.push(`          cb.addEventListener('change', function () { syncFromBoxes(); });`);
+        inner.push(`          row.appendChild(cb);`);
+        inner.push(`          row.appendChild(document.createTextNode(o));`);
+        inner.push(`          panel.appendChild(row);`);
+        inner.push(`          boxes.push(cb);`);
+        inner.push(`        });`);
+        inner.push(`        function render() {`);
+        inner.push(`          var text = selected.length ? selected.join(', ') : PLACEHOLDER;`);
+        inner.push(`          displayOpt.text = text;`);
+        inner.push(`          // An empty value marks "showing the placeholder", which the style editor's placeholder color keys off`);
+        inner.push(`          displayOpt.value = selected.length ? 'selected' : '';`);
+        inner.push(`          overlay.setAttribute('title', selected.length ? text : '');`);
+        inner.push(`          overlay.setAttribute('aria-label', text);`);
+        inner.push(`        }`);
+        inner.push(`        function setSelected(list) {`);
+        inner.push(`          // Keep selections in the configured option order`);
+        inner.push(`          selected = OPTIONS.filter(function (o) { return list.indexOf(o) !== -1; });`);
+        inner.push(`          boxes.forEach(function (cb) { cb.checked = selected.indexOf(cb.value) !== -1; });`);
+        inner.push(`          render();`);
+        inner.push(`        }`);
+        inner.push(`        function parseList(raw) {`);
+        inner.push(`          var out = [];`);
+        inner.push(`          (raw || '').split(',').forEach(function (part) {`);
+        inner.push(`            var v = part.trim().toLowerCase();`);
+        inner.push(`            if (!v) return;`);
+        inner.push(`            var m = OPTIONS.filter(function (o) { return o.toLowerCase() === v; })[0];`);
+        inner.push(`            if (m && out.indexOf(m) === -1) out.push(m);`);
+        inner.push(`          });`);
+        inner.push(`          return out;`);
+        inner.push(`        }`);
+        inner.push(`        var _internalChange = false;`);
+        inner.push(`        function syncFromBoxes() {`);
+        inner.push(`          selected = boxes.filter(function (cb) { return cb.checked; }).map(function (cb) { return cb.value; });`);
+        inner.push(`          render();`);
+        inner.push(`          _internalChange = true;`);
+        inner.push(`          originalInput.value = selected.join(', ');`);
+        inner.push(`          originalInput.dispatchEvent(new Event('change'));`);
+        inner.push(`          _internalChange = false;`);
+        inner.push(`        }`);
+        inner.push(`        function isOpen() { return panel.style.display !== 'none'; }`);
+        inner.push(`        function setOpen(open) {`);
+        inner.push(`          if (open === isOpen()) return;`);
+        inner.push(`          if (open) {`);
+        inner.push(`            // Match the panel's text to the control's so the list reads like the theme's own dropdown`);
+        inner.push(`            var cs = window.getComputedStyle(display);`);
+        inner.push(`            panel.style.fontFamily = cs.fontFamily; panel.style.fontSize = cs.fontSize; panel.style.color = cs.color;`);
+        inner.push(`          }`);
+        inner.push(`          panel.style.display = open ? 'block' : 'none';`);
+        inner.push(`          overlay.setAttribute('aria-expanded', open ? 'true' : 'false');`);
+        inner.push(`          // The hidden input never blurs on its own; signal it on close so required validation can run`);
+        inner.push(`          if (!open) originalInput.dispatchEvent(new Event('blur'));`);
+        inner.push(`        }`);
+        inner.push(`        if (isReadonly) {`);
+        inner.push(`          display.setAttribute('disabled', true); display.style.background = '#f5f5f4';`);
+        inner.push(`          overlay.style.cursor = 'not-allowed';`);
+        inner.push(`        } else {`);
+        inner.push(`          overlay.tabIndex = 0;`);
+        inner.push(`          overlay.addEventListener('click', function () { setOpen(!isOpen()); });`);
+        inner.push(`          overlay.addEventListener('keydown', function (e) {`);
+        inner.push(`            if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); if (boxes[0]) boxes[0].focus(); }`);
+        inner.push(`          });`);
+        inner.push(`          document.addEventListener('click', function (e) { if (!container.contains(e.target)) setOpen(false); });`);
+        inner.push(`          container.addEventListener('keydown', function (e) { if (e.key === 'Escape' && isOpen()) { setOpen(false); overlay.focus(); } });`);
+        inner.push(`          container.addEventListener('focusout', function (e) { if (e.relatedTarget && !container.contains(e.relatedTarget)) setOpen(false); });`);
+        inner.push(`        }`);
+        inner.push(`        // Resyncs the UI when something external changes the hidden value`);
+        inner.push(`        originalInput.addEventListener('change', function () {`);
+        inner.push(`          if (_internalChange) return;`);
+        inner.push(`          setSelected(parseList(originalInput.value));`);
+        inner.push(`        });`);
+        if(urlActive){
+          inner.push(`        if (!originalInput.value) { var _uv = _urlParams.get('${q(urlKey)}'); if (_uv !== null) originalInput.value = parseList(_uv).join(', '); }`);
+        }
+        inner.push(`        setSelected(parseList(originalInput.value));`);
+        inner.push(`        originalInput.value = selected.join(', ');`);
+        inner.push(`        container.appendChild(display);`);
+        inner.push(`        container.appendChild(overlay);`);
+        inner.push(`        container.appendChild(panel);`);
+        inner.push(`        // Sit where the input was, so the field's error message stays underneath`);
+        inner.push(`        originalInput.insertAdjacentElement('afterend', container);`);
+        inner.push(`        window['_tf${i}'] = originalInput;`);
+        inner.push(`      })();`);
+      }
+    }
     if(f.inputType==='checkbox'){
       const [checkedVal,uncheckedVal]=checkboxValues(f);
       inner.push(`      (function () {`);
@@ -1221,7 +1522,7 @@ function gen(){
     inner.push(`    var submitBtn = document.querySelector('button.button-primary[type="submit"], input.button-primary[type="submit"]');`);
     inner.push(`    if (submitBtn) { submitBtn.style.opacity = '0.4'; submitBtn.style.pointerEvents = 'none'; submitBtn.style.cursor = 'not-allowed'; }`);
     inner.push(`    var _reqFields = [`);
-    reqFields.forEach(i=>{const f=fields[i];const errMsg=f.errorMsg.trim()||(f.inputType==='checkbox'?DEFAULT_CHECKBOX_ERROR:(f.inputType==='dropdown'||f.inputType==='dropdownsearch')?DEFAULT_SELECT_ERROR:DEFAULT_ERROR_TEXT);inner.push(`      { name: '${fname(i)}', msg: '${q(errMsg)}', condHidden: ${conditionalFields.has(i)}, activeOn: function(){ return ${behaviourExpr(f.required)}; } },`);});
+    reqFields.forEach(i=>{const f=fields[i];const errMsg=f.errorMsg.trim()||(f.inputType==='checkbox'?DEFAULT_CHECKBOX_ERROR:(f.inputType==='dropdown'||f.inputType==='dropdownsearch'||f.inputType==='dropdownmulti')?DEFAULT_SELECT_ERROR:DEFAULT_ERROR_TEXT);inner.push(`      { name: '${fname(i)}', msg: '${q(errMsg)}', condHidden: ${conditionalFields.has(i)}, activeOn: function(){ return ${behaviourExpr(f.required)}; } },`);});
     inner.push(`    ];`);
     inner.push(`    function _getEl(name) { var idx=name.match(/\\[(\\d+)\\]\\[value\\]$/); if(idx&&window['_tf'+idx[1]])return window['_tf'+idx[1]]; return _byName(name); }`);
     inner.push(`    function _isEmpty(el) { if (el && typeof el._isValidValue === 'function') return !el._isValidValue(); return !el || el.value === ''; }`);
@@ -1233,7 +1534,7 @@ function gen(){
     inner.push(`    _checkAll();`);
   }
 
-  const visRules=rules.filter(r=>r.type==='visibility'&&r.masterField!==''&&r.entries.length);
+  const visRules=genRules.filter(r=>r.type==='visibility'&&r.masterField!==''&&r.entries.length);
   if(visRules.length){
     inner.push(``);inner.push(`    // ── Field visibility conditionals ──`);
     visRules.forEach((r,ri)=>{
@@ -1281,7 +1582,7 @@ function gen(){
   }
 
   // ── Group show/hide rules (account page only) ──
-  const groupVisRules=rules.filter(r=>r.type==='groupvisibility'&&r.entries.length);
+  const groupVisRules=genRules.filter(r=>r.type==='groupvisibility'&&r.entries.length);
   if(groupVisRules.length){
     inner.push(``);inner.push(`    // ── Group show/hide (account page only) ──`);
     inner.push(`    (function () {`);
@@ -1410,7 +1711,7 @@ function gen(){
     // permanent Hide rule) must never be force-shown just because their step became active —
     // only force-hidden when their step is inactive. Everything else toggles freely.
     const managedSet=new Set(conditionalFields);
-    active.forEach(f=>{ if(behaviourActive(f.hidden)) managedSet.add(f.idx); });
+    active.forEach(f=>{ if(!f.codeOff&&behaviourActive(f.hidden)) managedSet.add(f.idx); });
     const msCtxExpr=[];
     if(multiStep.signup)   msCtxExpr.push(`(window.location.pathname.indexOf('sign_up')!==-1)`);
     if(multiStep.checkout) msCtxExpr.push(`(window.location.pathname.indexOf('complete_signup')!==-1)`);
@@ -1626,6 +1927,13 @@ function buildStyleBlock(){
   if(s.inputFontSize) inputProps.push(`font-size:${s.inputFontSize}`);
   if(s.inputPadding) inputProps.push(`padding:${s.inputPadding}`);
   if(inputProps.length) rules.push(`.form__group input[type=text],.form__group input[type=date],.form__group input[type=month],.form__group select{${inputProps.join(';')}}`);
+  // opacity:1 so the chosen color shows as picked — some browsers fade placeholder text by default
+  if(s.inputPlaceholderColor){
+    rules.push(`.form__group input::placeholder,.form__group textarea::placeholder{color:${s.inputPlaceholderColor};opacity:1}`);
+    // Dropdowns have no real placeholder — theirs is the empty-value "— select —" option. Color the
+    // closed dropdown while that option is the selected one; it reverts to the text color once a choice is made.
+    rules.push(`.form__group select:has(option[value=""]:checked){color:${s.inputPlaceholderColor}}`);
+  }
   const labelProps=[];
   if(s.labelColor) labelProps.push(`color:${s.labelColor}`);
   if(s.labelFontSize) labelProps.push(`font-size:${s.labelFontSize}`);
@@ -1695,6 +2003,7 @@ function wireStyleText(textId, stateKey){
 }
 wireStyleInput('style-input-bg','style-input-bg-text','inputBg');
 wireStyleInput('style-input-color','style-input-color-text','inputColor');
+wireStyleInput('style-input-placeholder','style-input-placeholder-text','inputPlaceholderColor');
 wireStyleInput('style-input-border','style-input-border-text','inputBorder');
 wireStyleText('style-input-radius','inputRadius');
 wireStyleText('style-input-fontsize','inputFontSize');
